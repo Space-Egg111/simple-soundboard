@@ -1,0 +1,17 @@
+# Local user configs (contain personal paths & device settings)
+config.json
+config.json.bak
+config.json.tmp
+
+# Python virtual environment & bytecode cache
+.venv/
+__pycache__/
+*.py[cod]
+
+# PyInstaller build outputs (upload Soundboard.exe via GitHub Releases instead)
+build/
+dist/
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
