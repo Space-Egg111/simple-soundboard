@@ -1,6 +1,6 @@
 # Soundboard (Local Desktop Soundboard)
 
-A lightweight, rock-solid local desktop soundboard for Windows built in Python (`CustomTkinter` + `sounddevice` + `soundfile` + `numpy` + `scipy` + `pynput` + `pystray`) as a clean replacement for Soundux—focused on zero config-reset bugs, dual independent audio outputs, and instant overlapping playback.
+A lightweight, rock-solid local desktop soundboard for Windows built from scratch in Python (`CustomTkinter` + `sounddevice` + `soundfile` + `numpy` + `scipy` + `pynput` + `pystray`), focused on zero config-reset bugs, dual independent audio outputs, and instant overlapping playback.
 
 ## Features
 
