@@ -19,6 +19,47 @@ if _IS_WINDOWS:
 
     _GA_ROOT = 2
     _MONITOR_DEFAULTTONEAREST = 2
+    _GWL_EXSTYLE = -20
+    _WS_EX_TOOLWINDOW = 0x00000080
+    _WS_EX_NOACTIVATE = 0x08000000
+    _HWND_TOPMOST = wintypes.HWND(-1)
+    _SWP_NOSIZE = 0x0001
+    _SWP_NOMOVE = 0x0002
+    _SWP_NOZORDER = 0x0004
+    _SWP_NOACTIVATE = 0x0010
+    _SWP_FRAMECHANGED = 0x0020
+    _SWP_SHOWWINDOW = 0x0040
+
+    # Explicit 64-bit-safe signatures for Win32 calls we rely on
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetAncestor.restype = wintypes.HWND
+    user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.GetWindowLongW.restype = ctypes.c_long
+    user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+    user32.SetWindowLongW.restype = ctypes.c_long
+    user32.SetWindowPos.argtypes = [
+        wintypes.HWND,
+        wintypes.HWND,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.UINT,
+    ]
+    user32.SetWindowPos.restype = wintypes.BOOL
+    user32.IsWindow.argtypes = [wintypes.HWND]
+    user32.IsWindow.restype = wintypes.BOOL
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.BringWindowToTop.argtypes = [wintypes.HWND]
+    user32.BringWindowToTop.restype = wintypes.BOOL
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindow.restype = wintypes.BOOL
 
     class _POINT(ctypes.Structure):
         _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
@@ -122,6 +163,56 @@ def is_window_valid(hwnd: int) -> bool:
     try:
         return bool(user32.IsWindow(wintypes.HWND(hwnd))) and bool(user32.IsWindowVisible(wintypes.HWND(hwnd)))
     except Exception:
+        return False
+
+
+def set_window_noactivate(hwnd: int, noactivate: bool = True) -> bool:
+    """Toggle WS_EX_NOACTIVATE (and keep WS_EX_TOOLWINDOW) on a top-level HWND."""
+    if not _IS_WINDOWS or not hwnd:
+        return False
+    try:
+        target = wintypes.HWND(hwnd)
+        ex_style = int(user32.GetWindowLongW(target, _GWL_EXSTYLE))
+        if noactivate:
+            new_style = ex_style | _WS_EX_NOACTIVATE | _WS_EX_TOOLWINDOW
+        else:
+            new_style = (ex_style | _WS_EX_TOOLWINDOW) & ~_WS_EX_NOACTIVATE
+        if new_style != ex_style:
+            user32.SetWindowLongW(target, _GWL_EXSTYLE, new_style)
+            user32.SetWindowPos(
+                target,
+                None,
+                0,
+                0,
+                0,
+                0,
+                _SWP_NOMOVE | _SWP_NOSIZE | _SWP_NOZORDER | _SWP_NOACTIVATE | _SWP_FRAMECHANGED,
+            )
+        return True
+    except Exception as exc:
+        logger.debug("set_window_noactivate(%s, %s) failed: %s", hwnd, noactivate, exc)
+        return False
+
+
+def show_window_topmost_noactivate(hwnd: int, x: int, y: int, width: int, height: int) -> bool:
+    """Place and show hwnd in the topmost z-order band without activating it."""
+    if not _IS_WINDOWS or not hwnd:
+        return False
+    try:
+        target = wintypes.HWND(hwnd)
+        return bool(
+            user32.SetWindowPos(
+                target,
+                _HWND_TOPMOST,
+                int(x),
+                int(y),
+                int(width),
+                int(height),
+                _SWP_NOACTIVATE | _SWP_SHOWWINDOW,
+            )
+        )
+    except Exception as exc:
+        logger.debug("show_window_topmost_noactivate(%s) failed: %s", hwnd, exc)
         return False
 
 

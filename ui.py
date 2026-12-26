@@ -1196,7 +1196,7 @@ class SoundboardApp(ctk.CTk):
 
         ctk.CTkLabel(
             popup_bar,
-            text="Mouse 4/5 or any key — pops up near cursor, unfocuses active app, & refocuses on close",
+            text="Mouse 4/5 or any key — pops up near cursor without stealing game keyboard focus (click search to type)",
             font=ctk.CTkFont(size=11),
             text_color=TEXT_MUTED,
         ).pack(side="left", padx=(0, 8))

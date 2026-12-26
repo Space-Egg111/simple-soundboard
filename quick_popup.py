@@ -1,4 +1,4 @@
-"""Frameless always-on-top Quick Sound Popup overlay with focus save/restore."""
+"""Frameless always-on-top Quick Sound Popup overlay that keeps game keyboard focus intact."""
 
 from __future__ import annotations
 
@@ -21,6 +21,8 @@ from window_focus import (
     get_window_root_hwnd,
     is_window_valid,
     release_cursor_clip,
+    set_window_noactivate,
+    show_window_topmost_noactivate,
 )
 
 logger = logging.getLogger(__name__)
@@ -58,7 +60,7 @@ def _rounded_rect_points(x0: float, y0: float, x1: float, y1: float, r: float) -
 
 
 class QuickSoundPopup:
-    """Fast, frameless floating sound picker that captures and restores OS foreground focus."""
+    """Fast, frameless floating sound picker that never steals OS focus unless Search is clicked."""
 
     CARD_W = 148
     CARD_H = 66
@@ -88,8 +90,8 @@ class QuickSoundPopup:
         self._prev_hwnd = 0
         self._popup_hwnd = 0
         self._opened_at = 0.0
+        self._search_focused = False
         self._restore_after_id: Optional[str] = None
-        self._focus_retry_after_id: Optional[str] = None
 
         self._all_items: list[tuple[str, str]] = []  # (filename, hotkey)
         self._visible_items: list[tuple[str, str]] = []
@@ -120,6 +122,12 @@ class QuickSoundPopup:
         self._build_header()
         self._build_canvas_area()
         self._bind_events()
+
+        # Pre-mark top-level HWND as WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW before it is ever shown
+        self._win.update_idletasks()
+        self._popup_hwnd = get_window_root_hwnd(self._win.winfo_id())
+        if self._popup_hwnd:
+            set_window_noactivate(self._popup_hwnd, True)
 
     # ------------------------------------------------------------------
     # Construction
@@ -186,22 +194,24 @@ class QuickSoundPopup:
         self._stop_btn.bind("<Button-1>", lambda _e: self._on_stop_all())
         self._stop_btn.bind("<ButtonRelease-1>", lambda _e: self.dismiss(restore_focus=True))
 
-        # Search input (compact, auto-filters clips as user types)
-        search_wrap = tk.Frame(header, bg=BG_OVERLAY, highlightbackground=BORDER_TILE, highlightthickness=1)
-        search_wrap.pack(side="right", padx=(4, 6), pady=10)
+        # Search input (passive until clicked so game keeps full keyboard control)
+        self._search_wrap = tk.Frame(header, bg=BG_OVERLAY, highlightbackground=BORDER_TILE, highlightthickness=1)
+        self._search_wrap.pack(side="right", padx=(4, 6), pady=10)
 
-        tk.Label(
-            search_wrap,
+        self._search_icon = tk.Label(
+            self._search_wrap,
             text="⌕",
             bg=BG_OVERLAY,
             fg=TEXT_MUTED,
             font=tkfont.Font(family="Segoe UI", size=10),
-        ).pack(side="left", padx=(6, 2))
+            cursor="xterm",
+        )
+        self._search_icon.pack(side="left", padx=(6, 2))
 
         self._search_var = tk.StringVar()
         self._search_var.trace_add("write", lambda *_: self._apply_filter())
         self._search_entry = tk.Entry(
-            search_wrap,
+            self._search_wrap,
             textvariable=self._search_var,
             bg=BG_OVERLAY,
             fg=TEXT_PRIMARY,
@@ -212,6 +222,16 @@ class QuickSoundPopup:
             font=tkfont.Font(family="Segoe UI", size=9),
         )
         self._search_entry.pack(side="left", padx=(0, 7), pady=3)
+
+        self._search_placeholder = tk.Label(
+            self._search_entry,
+            text="Click to search",
+            bg=BG_OVERLAY,
+            fg=TEXT_MUTED,
+            font=tkfont.Font(family="Segoe UI", size=8),
+            cursor="xterm",
+        )
+        self._update_search_placeholder()
 
         # Subtle bottom divider under header
         tk.Frame(self._inner, bg=BORDER_TILE, height=1).grid(row=0, column=0, sticky="sew")
@@ -247,6 +267,11 @@ class QuickSoundPopup:
         self._win.bind("<Escape>", lambda _e: self.dismiss(restore_focus=True))
         self._search_entry.bind("<Escape>", lambda _e: self.dismiss(restore_focus=True))
         self._search_entry.bind("<Return>", self._on_search_enter)
+        self._search_entry.bind("<Button-1>", self._on_search_click)
+        self._search_entry.bind("<FocusOut>", self._on_search_focus_out)
+        self._search_wrap.bind("<Button-1>", self._on_search_click)
+        self._search_icon.bind("<Button-1>", self._on_search_click)
+        self._search_placeholder.bind("<Button-1>", self._on_search_click)
         self._win.bind("<MouseWheel>", self._on_mousewheel)
         self._canvas.bind("<MouseWheel>", self._on_mousewheel)
 
@@ -290,7 +315,7 @@ class QuickSoundPopup:
                 pass
             self._restore_after_id = None
 
-        # Remember the currently focused window BEFORE taking focus
+        # Remember the currently focused window in case the user opts into Search typing
         current_fg = get_foreground_hwnd()
         if current_fg and current_fg != self._popup_hwnd:
             self._prev_hwnd = current_fg
@@ -312,7 +337,10 @@ class QuickSoundPopup:
         self._all_items = list(items)
         self._hovered_idx = None
         self._pressed_idx = None
+        self._search_focused = False
+        self._search_wrap.configure(highlightbackground=BORDER_TILE)
         self._search_var.set("")
+        self._update_search_placeholder()
         self._visible_items = list(self._all_items)
 
         win_w, win_h, needs_scroll = self._compute_geometry_size(len(self._visible_items))
@@ -330,21 +358,20 @@ class QuickSoundPopup:
         self._is_open = True
         self._opened_at = time.monotonic()
 
+        # Ensure WS_EX_NOACTIVATE is active BEFORE mapping so Windows never steals focus from the game
+        hwnd = get_window_root_hwnd(self._win.winfo_id())
+        if hwnd:
+            self._popup_hwnd = hwnd
+            set_window_noactivate(self._popup_hwnd, True)
+
         self._win.deiconify()
-        self._win.lift()
-        self._win.attributes("-topmost", True)
         self._win.update_idletasks()
 
-        self._popup_hwnd = get_window_root_hwnd(self._win.winfo_id())
-        self._grab_focus_to_popup()
-
-        # Retry focus once shortly after map in case a game fights the initial switch
-        if self._focus_retry_after_id is not None:
-            try:
-                self._parent.after_cancel(self._focus_retry_after_id)
-            except Exception:
-                pass
-        self._focus_retry_after_id = self._parent.after(25, self._retry_popup_focus)
+        hwnd = get_window_root_hwnd(self._win.winfo_id())
+        if hwnd:
+            self._popup_hwnd = hwnd
+            set_window_noactivate(self._popup_hwnd, True)
+            show_window_topmost_noactivate(self._popup_hwnd, x, y, win_w, win_h)
 
         # Register global outside-click listener
         self._register_click_callback(self._on_global_click_threadsafe)
@@ -357,12 +384,15 @@ class QuickSoundPopup:
         self._hovered_idx = None
         self._register_click_callback(None)
 
-        if self._focus_retry_after_id is not None:
-            try:
-                self._parent.after_cancel(self._focus_retry_after_id)
-            except Exception:
-                pass
-            self._focus_retry_after_id = None
+        took_focus = self._search_focused or (
+            self._popup_hwnd != 0 and get_foreground_hwnd() == self._popup_hwnd
+        )
+        self._search_focused = False
+        self._search_wrap.configure(highlightbackground=BORDER_TILE)
+        self._update_search_placeholder()
+
+        if self._popup_hwnd:
+            set_window_noactivate(self._popup_hwnd, True)
 
         target_hwnd = self._prev_hwnd
         try:
@@ -371,7 +401,9 @@ class QuickSoundPopup:
         except Exception:
             pass
 
-        if restore_focus and target_hwnd:
+        # Only restore OS focus if the popup actually took focus (e.g. user clicked Search);
+        # otherwise the game never lost focus, so leave it completely undisturbed.
+        if restore_focus and took_focus and target_hwnd:
             if delay_restore_ms <= 0:
                 self._restore_previous_focus(target_hwnd)
             else:
@@ -392,41 +424,47 @@ class QuickSoundPopup:
             except Exception:
                 pass
             self._restore_after_id = None
-        if self._focus_retry_after_id is not None:
-            try:
-                self._parent.after_cancel(self._focus_retry_after_id)
-            except Exception:
-                pass
-            self._focus_retry_after_id = None
         try:
             self._win.destroy()
         except Exception:
             pass
 
     # ------------------------------------------------------------------
-    # Focus Management
+    # Focus Management (opt-in only when user clicks Search)
     # ------------------------------------------------------------------
-    def _grab_focus_to_popup(self) -> None:
+    def _update_search_placeholder(self) -> None:
+        if not self._search_focused and not self._search_var.get():
+            self._search_placeholder.place(in_=self._search_entry, x=1, rely=0.5, anchor="w")
+        else:
+            self._search_placeholder.place_forget()
+
+    def _on_search_click(self, _event: tk.Event) -> None:
         if not self._is_open or self._destroyed:
             return
+        if self._search_focused:
+            return
+        current_fg = get_foreground_hwnd()
+        if current_fg and current_fg != self._popup_hwnd:
+            self._prev_hwnd = current_fg
+        self._search_focused = True
+        self._search_wrap.configure(highlightbackground=ACCENT_BLUE)
+        self._update_search_placeholder()
         if self._popup_hwnd:
+            set_window_noactivate(self._popup_hwnd, False)
             force_foreground(self._popup_hwnd)
         try:
-            self._win.focus_force()
             self._search_entry.focus_set()
         except Exception:
             pass
 
-    def _retry_popup_focus(self) -> None:
-        self._focus_retry_after_id = None
-        if not self._is_open or self._destroyed:
+    def _on_search_focus_out(self, _event: tk.Event) -> None:
+        if not self._search_focused:
             return
-        if self._popup_hwnd and get_foreground_hwnd() != self._popup_hwnd:
-            force_foreground(self._popup_hwnd)
-            try:
-                self._search_entry.focus_set()
-            except Exception:
-                pass
+        self._search_focused = False
+        self._search_wrap.configure(highlightbackground=BORDER_TILE)
+        self._update_search_placeholder()
+        if self._popup_hwnd:
+            set_window_noactivate(self._popup_hwnd, True)
 
     def _restore_previous_focus(self, target_hwnd: int) -> None:
         self._restore_after_id = None
@@ -466,7 +504,7 @@ class QuickSoundPopup:
         if left <= x <= right and top <= y <= bottom:
             return
 
-        # Clicked outside: hide popup and refocus the previously active window
+        # Clicked outside: hide popup (restore focus only if user had focused Search)
         self.dismiss(restore_focus=True, delay_restore_ms=35)
 
     # ------------------------------------------------------------------
@@ -512,6 +550,7 @@ class QuickSoundPopup:
     # Filtering & Canvas Rendering
     # ------------------------------------------------------------------
     def _apply_filter(self) -> None:
+        self._update_search_placeholder()
         if not self._is_open and not self._all_items:
             return
         query = self._search_var.get().strip().lower()
